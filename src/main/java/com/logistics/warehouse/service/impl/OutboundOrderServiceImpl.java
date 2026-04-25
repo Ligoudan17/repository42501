@@ -1,8 +1,5 @@
 package com.logistics.warehouse.service.impl;
 
-import cn.hutool.core.date.DatePattern;
-import cn.hutool.core.date.DateUtil;
-import cn.hutool.core.util.IdUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -14,6 +11,7 @@ import com.logistics.warehouse.entity.*;
 import com.logistics.warehouse.exception.BusinessException;
 import com.logistics.warehouse.mapper.*;
 import com.logistics.warehouse.service.OutboundOrderService;
+import com.logistics.warehouse.util.SnowflakeIdGenerator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
@@ -53,10 +51,10 @@ public class OutboundOrderServiceImpl extends ServiceImpl<OutboundOrderMapper, O
     private InventoryMapper inventoryMapper;
 
     /**
-     * 生成出库单号
+     * 生成出库单号（使用雪花算法，确保并发安全）
      */
     private String generateOutboundOrderNo() {
-        return "OUT" + DateUtil.format(LocalDateTime.now(), DatePattern.PURE_DATETIME_MS_PATTERN) + IdUtil.randomUUID().substring(0, 4).toUpperCase();
+        return "OUT" + SnowflakeIdGenerator.getInstance().nextIdStr();
     }
 
     @Override

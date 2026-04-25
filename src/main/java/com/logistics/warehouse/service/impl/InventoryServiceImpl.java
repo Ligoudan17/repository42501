@@ -1,8 +1,5 @@
 package com.logistics.warehouse.service.impl;
 
-import cn.hutool.core.date.DatePattern;
-import cn.hutool.core.date.DateUtil;
-import cn.hutool.core.util.IdUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -14,6 +11,7 @@ import com.logistics.warehouse.entity.*;
 import com.logistics.warehouse.exception.BusinessException;
 import com.logistics.warehouse.mapper.*;
 import com.logistics.warehouse.service.InventoryService;
+import com.logistics.warehouse.util.SnowflakeIdGenerator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
@@ -57,17 +55,17 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
     private LocationMapper locationMapper;
 
     /**
-     * 生成盘点单号
+     * 生成盘点单号（使用雪花算法，确保并发安全）
      */
     private String generateCheckNo() {
-        return "CK" + DateUtil.format(LocalDateTime.now(), DatePattern.PURE_DATETIME_MS_PATTERN) + IdUtil.randomUUID().substring(0, 4).toUpperCase();
+        return "CK" + SnowflakeIdGenerator.getInstance().nextIdStr();
     }
 
     /**
-     * 生成预警编号
+     * 生成预警编号（使用雪花算法，确保并发安全）
      */
     private String generateAlertCode() {
-        return "AL" + DateUtil.format(LocalDateTime.now(), DatePattern.PURE_DATETIME_MS_PATTERN) + IdUtil.randomUUID().substring(0, 4).toUpperCase();
+        return "AL" + SnowflakeIdGenerator.getInstance().nextIdStr();
     }
 
     @Override
@@ -106,6 +104,17 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
             throw new BusinessException(ResultCode.WAREHOUSE_NOT_FOUND);
         }
 
+        // 检查仓库是否有库存，如果没有库存则不允许创建盘点单
+        int inventoryCount = inventoryMapper.selectCountByWarehouse(dto.getWarehouseId());
+        if (inventoryCount == 0) {
+            throw new BusinessException("该仓库无库存，无需创建盘点单");
+        }
+
+        // 生成盘点明细
+        LambdaQueryWrapper<Inventory> inventoryWrapper = new LambdaQueryWrapper<>();
+        inventoryWrapper.eq(Inventory::getWarehouseId, dto.getWarehouseId());
+        List<Inventory> inventoryList = this.list(inventoryWrapper);
+
         // 创建盘点单
         InventoryCheck check = new InventoryCheck();
         BeanUtils.copyProperties(dto, check);
@@ -114,11 +123,6 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
         check.setCheckDate(LocalDate.now());
         check.setStatus(0); // 待开始
         inventoryCheckMapper.insert(check);
-
-        // 生成盘点明细
-        LambdaQueryWrapper<Inventory> inventoryWrapper = new LambdaQueryWrapper<>();
-        inventoryWrapper.eq(Inventory::getWarehouseId, dto.getWarehouseId());
-        List<Inventory> inventoryList = this.list(inventoryWrapper);
 
         for (Inventory inventory : inventoryList) {
             InventoryCheckDetail detail = new InventoryCheckDetail();
@@ -133,7 +137,8 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
             detail.setRfidTag(inventory.getRfidTag());
             detail.setLocationId(inventory.getLocationId());
             detail.setLocationCode(inventory.getLocationCode());
-            detail.setSystemQuantity(inventory.getQuantity());
+            // 使用 Optional 处理可能为 null 的 quantity，避免空指针异常
+            detail.setSystemQuantity(inventory.getQuantity() != null ? inventory.getQuantity() : 0);
             detail.setActualQuantity(0);
             detail.setDifferenceQuantity(0);
             detail.setUnitPrice(inventory.getUnitPrice());
@@ -293,16 +298,10 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
         List<InventoryAlertSetting> settings = inventoryAlertSettingMapper.selectList(settingWrapper);
 
         for (InventoryAlertSetting setting : settings) {
-            // 查询该商品在该仓库的库存总量
-            LambdaQueryWrapper<Inventory> inventoryWrapper = new LambdaQueryWrapper<>();
-            inventoryWrapper.eq(Inventory::getProductId, setting.getProductId());
-            inventoryWrapper.eq(Inventory::getWarehouseId, setting.getWarehouseId());
-            List<Inventory> inventoryList = this.list(inventoryWrapper);
-
-            int totalQuantity = 0;
-            for (Inventory inventory : inventoryList) {
-                totalQuantity += inventory.getQuantity();
-            }
+            // 使用数据库聚合查询计算总库存，确保数据一致性
+            // 避免循环累加过程中库存变化导致的并发问题
+            int totalQuantity = inventoryMapper.selectTotalQuantityByProductAndWarehouse(
+                    setting.getProductId(), setting.getWarehouseId());
 
             // 检查是否触发预警
             String alertType = setting.getAlertType();
@@ -333,12 +332,13 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
             }
 
             if (needAlert) {
-                // 检查是否已有未处理的相同预警
+                // 检查是否已有未处理的相同预警（status=0）
+                // 注意：已处理的预警（status=1）如果库存仍未改善，应该重新创建预警
                 LambdaQueryWrapper<InventoryAlertRecord> recordWrapper = new LambdaQueryWrapper<>();
                 recordWrapper.eq(InventoryAlertRecord::getProductId, setting.getProductId());
                 recordWrapper.eq(InventoryAlertRecord::getWarehouseId, setting.getWarehouseId());
                 recordWrapper.eq(InventoryAlertRecord::getAlertType, alertTypeStr);
-                recordWrapper.in(InventoryAlertRecord::getStatus, 0, 1); // 未处理或已处理但仍在预警
+                recordWrapper.eq(InventoryAlertRecord::getStatus, 0); // 只检查未处理的预警
                 List<InventoryAlertRecord> existingRecords = inventoryAlertRecordMapper.selectList(recordWrapper);
 
                 if (CollectionUtils.isEmpty(existingRecords)) {
@@ -361,7 +361,7 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
                     record.setAlertTime(LocalDateTime.now());
                     inventoryAlertRecordMapper.insert(record);
 
-                    log.info("库存预警触发，商品：{}，预警类型：{}，当前库存：{}", 
+                    log.info("库存预警触发，商品：{}，预警类型：{}，当前库存：{}",
                             record.getProductName(), alertTypeStr, totalQuantity);
                 }
             }

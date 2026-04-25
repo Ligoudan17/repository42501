@@ -1,8 +1,5 @@
 package com.logistics.warehouse.service.impl;
 
-import cn.hutool.core.date.DatePattern;
-import cn.hutool.core.date.DateUtil;
-import cn.hutool.core.util.IdUtil;
 import com.alibaba.fastjson.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -16,6 +13,7 @@ import com.logistics.warehouse.service.PathPlanService;
 import com.logistics.warehouse.util.PathNode;
 import com.logistics.warehouse.util.PathPlanningUtil;
 import com.logistics.warehouse.util.PathResult;
+import com.logistics.warehouse.util.SnowflakeIdGenerator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,10 +52,10 @@ public class PathPlanServiceImpl extends ServiceImpl<PathPlanTaskMapper, PathPla
     private OutboundOrderDetailMapper outboundOrderDetailMapper;
 
     /**
-     * 生成任务编号
+     * 生成任务编号（使用雪花算法，确保并发安全）
      */
     private String generateTaskNo() {
-        return "PP" + DateUtil.format(LocalDateTime.now(), DatePattern.PURE_DATETIME_MS_PATTERN) + IdUtil.randomUUID().substring(0, 4).toUpperCase();
+        return "PP" + SnowflakeIdGenerator.getInstance().nextIdStr();
     }
 
     @Override
